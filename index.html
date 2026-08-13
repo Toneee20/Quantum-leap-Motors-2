@@ -1337,12 +1337,13 @@ function Portal({ inventory, onChange }) {
   };
 
   const deleteVehicle = async (v) => {
-    if (!window.confirm("Remove the " + v.year + " " + v.make + " " + v.model + " from the floor?")) return;
+    if (!window.confirm("Remove the " + v.year + " " + v.make + " " + v.model + " from the floor?")) return false;
     if (supabase) {
       const { error } = await supabase.from("vehicles").delete().eq("id", v.id);
-      if (error) { alert("Could not remove this vehicle from the database: " + error.message); return; }
+      if (error) { alert("Could not remove this vehicle from the database: " + error.message); return false; }
     }
     onChange(inventory.filter(x => x.id !== v.id));
+    return true;
   };
   const restoreDefaults = async () => {
     if (!window.confirm("Restore the original stock list from the database? Vehicles you added will be removed.")) return;
@@ -1354,6 +1355,108 @@ function Portal({ inventory, onChange }) {
       if (delErr) { alert("Restored the default vehicles, but could not remove staff-added ones: " + delErr.message); return; }
     }
     onChange([...SEED_VEHICLES]);
+  };
+
+  /* --- EDIT VEHICLE (existing vehicles, including the 8 seed vehicles, are fully editable) --- */
+  const [editingVehicle, setEditingVehicle] = useState(null);
+  const [editForm, setEditForm] = useState(null);
+  const [editImgBusy, setEditImgBusy] = useState([]);
+  const [editSaving, setEditSaving] = useState(false);
+  const [editErr, setEditErr] = useState("");
+  const editFileRef = useRef(null);
+  const editActiveSlotRef = useRef(null);
+
+  const openEditVehicle = (v) => {
+    const existing = (v.images && v.images.length) ? v.images.slice() : (v.img ? [v.img] : []);
+    const images = existing.length >= MIN_PHOTOS ? existing : existing.concat(Array(MIN_PHOTOS - existing.length).fill(null));
+    setEditForm({
+      make: v.make, model: v.model, year: String(v.year), km: String(v.km),
+      trans: v.trans, fuel: v.fuel, engine: v.engine, price: String(v.price),
+      tag: v.tag, type: v.type, desc: v.desc || "", images,
+    });
+    setEditImgBusy(Array(images.length).fill(false));
+    setEditErr("");
+    setEditingVehicle(v);
+  };
+  const closeEditVehicle = () => { setEditingVehicle(null); setEditForm(null); setEditImgBusy([]); setEditErr(""); };
+
+  const editPickImage = async (file, idx) => {
+    if (!file) return;
+    setEditImgBusy(b => b.map((val, i) => i === idx ? true : val));
+    try {
+      const dataUrl = await readAndCompress(file);
+      if (supabase) {
+        const blob = await (await fetch(dataUrl)).blob();
+        const path = (staff && staff.id ? staff.id : "staff") + "/" + Date.now() + "-" + Math.random().toString(36).slice(2) + ".jpg";
+        const { error: upErr } = await supabase.storage.from(SUPABASE_IMAGES_BUCKET).upload(path, blob, { contentType: "image/jpeg", upsert: false });
+        if (upErr) throw new Error("Photo compressed, but upload to Vehicle Images failed: " + upErr.message);
+        const { data: pub } = supabase.storage.from(SUPABASE_IMAGES_BUCKET).getPublicUrl(path);
+        setEditForm(f => { const images = f.images.slice(); images[idx] = pub.publicUrl; return { ...f, images }; });
+      } else {
+        setEditForm(f => { const images = f.images.slice(); images[idx] = dataUrl; return { ...f, images }; });
+      }
+    }
+    catch (e) { alert(e.message); }
+    setEditImgBusy(b => b.map((val, i) => i === idx ? false : val));
+  };
+  const openEditPicker = (idx) => { editActiveSlotRef.current = idx; editFileRef.current && editFileRef.current.click(); };
+  const onEditFileChosen = (file) => { const idx = editActiveSlotRef.current; if (file != null && idx != null) editPickImage(file, idx); if (editFileRef.current) editFileRef.current.value = ""; };
+  const removeEditSlotImage = (idx) => {
+    setEditForm(f => {
+      const images = f.images.slice();
+      if (idx >= MIN_PHOTOS) images.splice(idx, 1); else images[idx] = null;
+      return { ...f, images };
+    });
+    setEditImgBusy(b => {
+      const arr = b.slice();
+      if (idx >= MIN_PHOTOS) arr.splice(idx, 1); else arr[idx] = false;
+      return arr;
+    });
+  };
+  const addEditPhotoSlot = () => {
+    setEditForm(f => (f.images.length >= MAX_PHOTOS ? f : { ...f, images: [...f.images, null] }));
+    setEditImgBusy(b => (b.length >= MAX_PHOTOS ? b : [...b, false]));
+  };
+
+  const saveEditedVehicle = async () => {
+    if (!editForm.make.trim() || !editForm.model.trim()) { setEditErr("Enter the vehicle make and model."); return; }
+    if (!Number(editForm.price)) { setEditErr("Enter a selling price."); return; }
+    const photos = editForm.images.filter(Boolean);
+    if (!photos.length) { setEditErr("A vehicle needs at least one photo."); return; }
+    const updated = {
+      ...editingVehicle,
+      make: editForm.make.trim(), model: editForm.model.trim(),
+      year: Number(editForm.year) || editingVehicle.year,
+      km: Number(editForm.km) || 0,
+      trans: editForm.trans, fuel: editForm.fuel,
+      engine: editForm.engine.trim() || "—",
+      price: Number(editForm.price),
+      tag: editForm.tag.trim() || "Quality Checked",
+      type: editForm.type,
+      desc: editForm.desc,
+      img: photos[0],
+      images: photos,
+    };
+    setEditErr("");
+    if (supabase) {
+      setEditSaving(true);
+      const { error: upErr } = await supabase.from("vehicles").update(vehicleToRow(updated)).eq("id", updated.id);
+      if (upErr) { setEditSaving(false); setEditErr("Could not save changes: " + upErr.message); return; }
+      // Full replace of this vehicle's photo set — safe here because the blast radius is one vehicle, not the whole table.
+      const { error: delImgErr } = await supabase.from("vehicle_images").delete().eq("vehicle_id", updated.id);
+      if (delImgErr) { setEditSaving(false); setEditErr("Vehicle details saved, but photos could not be updated: " + delImgErr.message); return; }
+      const { error: insImgErr } = await supabase.from("vehicle_images").insert(photos.map((url, i) => ({ vehicle_id: updated.id, url, position: i })));
+      setEditSaving(false);
+      if (insImgErr) { setEditErr("Vehicle details saved, but photos could not be updated: " + insImgErr.message); return; }
+    }
+    onChange(inventory.map(x => x.id === updated.id ? updated : x));
+    alert("Vehicle updated successfully.");
+    closeEditVehicle();
+  };
+
+  const deleteEditingVehicle = async () => {
+    const ok = await deleteVehicle(editingVehicle);
+    if (ok) closeEditVehicle();
   };
 
 
@@ -1549,7 +1652,9 @@ function Portal({ inventory, onChange }) {
       <div style={{ fontWeight: 700, color: CHARCOAL, fontFamily: "'Space Grotesk',sans-serif", marginBottom: 12 }}>Current stock</div>
       <div style={{ display: "grid", gap: 10 }}>
         {inventory.map(v => (
-          <div key={v.id} style={{ display: "flex", alignItems: "center", gap: 14, background: "#fff", border: "1px solid #E7EAEF", borderRadius: 14, padding: 10 }}>
+          <div key={v.id} onClick={() => openEditVehicle(v)} role="button" tabIndex={0}
+            onKeyDown={(e) => { if (e.key === "Enter") openEditVehicle(v); }}
+            style={{ display: "flex", alignItems: "center", gap: 14, background: "#fff", border: "1px solid #E7EAEF", borderRadius: 14, padding: 10, cursor: "pointer" }}>
             <div style={{ width: 76, height: 54, borderRadius: 10, overflow: "hidden", background: "linear-gradient(135deg,#23262D,#343840)", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
               {v.img ? <img loading="lazy" src={v.img} alt={v.make + " " + v.model} style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : <Logo size={22} />}
             </div>
@@ -1557,14 +1662,91 @@ function Portal({ inventory, onChange }) {
               <div style={{ fontWeight: 700, fontSize: 13.5, color: CHARCOAL, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{v.year} {v.make} {v.model}</div>
               <div style={{ fontSize: 11.5, color: "#8B909A" }}>{fmt(v.price)} · {v.km.toLocaleString()} km · {v.type}{SEED_VEHICLES.some(s => s.id === v.id) ? "" : " · added by staff"}</div>
             </div>
-            <button onClick={() => deleteVehicle(v)} aria-label={"Delete " + v.make + " " + v.model}
+            <button onClick={(e) => { e.stopPropagation(); deleteVehicle(v); }} aria-label={"Delete " + v.make + " " + v.model}
               style={{ background: "rgba(229,57,69,.08)", border: "1px solid rgba(229,57,69,.35)", color: RED, borderRadius: 10, padding: "9px 14px", fontSize: 12.5, fontWeight: 700, cursor: "pointer", flexShrink: 0 }}>Delete</button>
           </div>
         ))}
       </div>
       <div style={{ fontSize: 11, color: "#A6ABB5", marginTop: 16, lineHeight: 1.6 }}>
-        Changes are saved in this browser (localStorage) and appear instantly across the site — Inventory, AI Match, Test Drive list and Intelligence Centre. On a static host they persist per device; connect a database later to sync across devices.
+        Tap a vehicle above to edit its details and photos, or remove it. Changes save straight to the database and sync across every device and browser.
       </div>
+
+      {/* EDIT VEHICLE */}
+      {editingVehicle && editForm && (
+        <div onClick={closeEditVehicle} style={{ position: "fixed", inset: 0, background: "rgba(15,16,20,.75)", zIndex: 90, display: "flex", alignItems: "flex-end", justifyContent: "center", backdropFilter: "blur(4px)" }}>
+          <div onClick={(e) => e.stopPropagation()} className="fadeUp" style={{ background: "#fff", width: "100%", maxWidth: 720, maxHeight: "92vh", overflowY: "auto", borderRadius: "20px 20px 0 0", padding: "22px 20px 30px" }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 16 }}>
+              <div style={{ fontWeight: 700, color: CHARCOAL, fontFamily: "'Space Grotesk',sans-serif", fontSize: 17 }}>Edit vehicle</div>
+              <button onClick={closeEditVehicle} aria-label="Close" style={{ background: "none", border: "none", fontSize: 20, color: "#8B909A", cursor: "pointer" }}>✕</button>
+            </div>
+
+            {/* photos */}
+            <div style={{ marginBottom: 18 }}>
+              <label style={label}>VEHICLE PHOTOS <span style={{ fontWeight: 400, color: "#8B909A", letterSpacing: 0 }}>· up to {MAX_PHOTOS}</span></label>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(90px,1fr))", gap: 10 }}>
+                {editForm.images.map((url, i) => (
+                  <div key={i} style={{ position: "relative" }}>
+                    <div onClick={() => openEditPicker(i)}
+                      style={{ aspectRatio: "4 / 3", borderRadius: 12, cursor: "pointer", overflow: "hidden", border: "1px dashed #C6CCD5",
+                        background: url ? "#000" : LIGHT, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                      {editImgBusy[i] ? <div className="spinner" style={{ width: 20, height: 20, border: "3px solid rgba(229,57,69,.2)", borderTopColor: RED, borderRadius: "50%" }} />
+                        : url ? <img src={url} alt={"Vehicle photo " + (i + 1)} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                        : <div style={{ textAlign: "center", color: "#8B909A", fontSize: 10, padding: 6 }}>📷<br />Photo {i + 1}</div>}
+                    </div>
+                    {url && <button type="button" onClick={() => removeEditSlotImage(i)} aria-label={"Remove photo " + (i + 1)}
+                      style={{ position: "absolute", top: 5, right: 5, width: 20, height: 20, borderRadius: "50%", background: "rgba(25,27,32,.75)", color: "#fff", border: "none", fontSize: 11, cursor: "pointer", lineHeight: "20px", padding: 0 }}>✕</button>}
+                  </div>
+                ))}
+                {editForm.images.length < MAX_PHOTOS && (
+                  <button type="button" onClick={addEditPhotoSlot}
+                    style={{ aspectRatio: "4 / 3", borderRadius: 12, border: "1px dashed #C6CCD5", background: LIGHT, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: "#8B909A", fontSize: 22 }}>+</button>
+                )}
+              </div>
+              <input ref={editFileRef} type="file" accept="image/*" style={{ display: "none" }} onChange={(e) => onEditFileChosen(e.target.files[0])} />
+              <div style={{ fontSize: 11, color: "#A6ABB5", marginTop: 6 }}>Photos are resized and compressed automatically before upload. At least one photo is required.</div>
+            </div>
+
+            {/* fields */}
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 12 }}>
+              <div><label style={label}>MAKE</label><input style={fieldStyle} value={editForm.make} onChange={(e) => setEditForm({ ...editForm, make: e.target.value })} /></div>
+              <div><label style={label}>MODEL</label><input style={fieldStyle} value={editForm.model} onChange={(e) => setEditForm({ ...editForm, model: e.target.value })} /></div>
+              <div><label style={label}>YEAR</label>
+                <select style={fieldStyle} value={editForm.year} onChange={(e) => setEditForm({ ...editForm, year: e.target.value })}>
+                  {Array.from({ length: 35 }, (_, i) => new Date().getFullYear() - i).map(y => <option key={y}>{y}</option>)}
+                </select></div>
+              <div><label style={label}>MILEAGE (KM)</label><input style={fieldStyle} inputMode="numeric" value={editForm.km} onChange={(e) => setEditForm({ ...editForm, km: e.target.value.replace(/[^0-9]/g, "") })} /></div>
+              <div><label style={label}>TRANSMISSION</label>
+                <select style={fieldStyle} value={editForm.trans} onChange={(e) => setEditForm({ ...editForm, trans: e.target.value })}>{["Manual","Automatic"].map(o => <option key={o}>{o}</option>)}</select></div>
+              <div><label style={label}>FUEL</label>
+                <select style={fieldStyle} value={editForm.fuel} onChange={(e) => setEditForm({ ...editForm, fuel: e.target.value })}>{["Petrol","Diesel"].map(o => <option key={o}>{o}</option>)}</select></div>
+              <div><label style={label}>ENGINE</label><input style={fieldStyle} value={editForm.engine} onChange={(e) => setEditForm({ ...editForm, engine: e.target.value })} /></div>
+              <div><label style={label}>PRICE (R)</label><input style={fieldStyle} inputMode="numeric" value={editForm.price} onChange={(e) => setEditForm({ ...editForm, price: e.target.value.replace(/[^0-9]/g, "") })} /></div>
+              <div><label style={label}>BODY TYPE</label>
+                <select style={fieldStyle} value={editForm.type} onChange={(e) => setEditForm({ ...editForm, type: e.target.value })}>{["SUV","Bakkie","Minibus","Sedan","Hatchback","Trailer"].map(o => <option key={o}>{o}</option>)}</select></div>
+              <div><label style={label}>BADGE / TAG</label><input style={fieldStyle} value={editForm.tag} onChange={(e) => setEditForm({ ...editForm, tag: e.target.value })} /></div>
+            </div>
+
+            <div style={{ marginTop: 16 }}>
+              <label style={label}>DESCRIPTION</label>
+              <textarea rows={3} style={{ ...fieldStyle, resize: "vertical", lineHeight: 1.6, fontFamily: "'Inter',sans-serif" }}
+                value={editForm.desc} onChange={(e) => setEditForm({ ...editForm, desc: e.target.value })} />
+              <button type="button"
+                onClick={() => setEditForm({ ...editForm, desc: genDescription({ ...editForm, year: Number(editForm.year) || new Date().getFullYear(), km: Number(editForm.km) || 0, price: Number(editForm.price) || 0 }) })}
+                style={{ background: "none", border: "none", color: RED, fontSize: 12, fontWeight: 700, cursor: "pointer", marginTop: 6, padding: 0 }}>↺ Regenerate from details</button>
+            </div>
+
+            {editErr && <div style={{ color: RED, fontSize: 12.5, fontWeight: 600, marginTop: 12 }}>{editErr}</div>}
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginTop: 18 }}>
+              <button onClick={saveEditedVehicle} disabled={editSaving || editImgBusy.some(Boolean)} {...hoverFx}
+                style={{ ...btn("red"), gridColumn: "1 / -1", padding: 14, opacity: (editSaving || editImgBusy.some(Boolean)) ? .6 : 1 }}>{editSaving ? "Saving…" : "Save changes"}</button>
+              <button onClick={closeEditVehicle} style={{ ...btn("ghost"), padding: 12 }}>Cancel</button>
+              <button onClick={deleteEditingVehicle}
+                style={{ background: "rgba(229,57,69,.08)", border: "1px solid rgba(229,57,69,.35)", color: RED, borderRadius: 10, padding: 12, fontSize: 13.5, fontWeight: 700, cursor: "pointer" }}>Delete vehicle</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
