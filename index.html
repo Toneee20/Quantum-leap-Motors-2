@@ -11,6 +11,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
 <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <style>
@@ -66,6 +67,16 @@ const CONTACT = {
   tiktok: "@quantumleapmotors",
 };
 const wa = (msg) => "https://wa.me/" + CONTACT.waIntl + "?text=" + encodeURIComponent(msg);
+
+/* ==== SUPABASE — Dealer Back Office auth + Vehicle Images storage ==== */
+/* Public/anon values only — safe for the browser. Never put the service_role key here. */
+const SUPABASE_URL = "https://hcppybcaserohrzdhaqn.supabase.co";
+const SUPABASE_ANON_KEY = "sb_publishable_5f30-SOIA2sQz-0AcyAmmQ_DfINHMnQ";
+const SUPABASE_SITE_URL = "https://www.quantumleapmotors.co.za";
+const SUPABASE_IMAGES_BUCKET = "Vehicle Images"; // must match the bucket name exactly as created in Supabase Storage
+const supabase = (SUPABASE_URL.startsWith("http"))
+  ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
+  : null;
 
 /* ==== EMBEDDED VEHICLE PHOTOGRAPHY (from supplied demo) ==== */
 /* ==== INVENTORY — 20 vehicles ==== */
@@ -138,27 +149,31 @@ const genDescription = (v) => {
 };
 
 /* ==== LIVE INVENTORY — managed from the Back Office portal ==== */
-/* Only staff changes are stored (added vehicles + removed ids), so the embedded seed photos never touch browser storage. */
-const loadInventory = () => {
-  let removed = [], added = [];
-  try {
-    removed = JSON.parse(localStorage.getItem("qlm_inv_removed") || "[]");
-    added   = JSON.parse(localStorage.getItem("qlm_inv_added")   || "[]");
-  } catch (e) {}
-  return SEED_VEHICLES.filter(v => !removed.includes(v.id)).concat(added);
-};
-let VEHICLES = loadInventory();
-const persistInventory = (list) => {
-  VEHICLES = list;
-  try {
-    const seedIds = SEED_VEHICLES.map(v => v.id);
-    localStorage.setItem("qlm_inv_removed", JSON.stringify(seedIds.filter(id => !list.some(v => v.id === id))));
-    localStorage.setItem("qlm_inv_added",   JSON.stringify(list.filter(v => !seedIds.includes(v.id))));
-    return true;
-  } catch (e) {
-    alert("Saved on screen, but the photo is too large for browser storage. Try a smaller image.");
-    return false;
-  }
+/* Source of truth is the Supabase "vehicles" table, so stock stays in sync across every device and browser.
+   The seed catalogue below is only the fallback shown if Supabase hasn't been seeded yet or is unreachable. */
+let VEHICLES = SEED_VEHICLES;
+
+/* Map between the app's vehicle shape and the "vehicles" table columns. */
+const rowToVehicle = (r) => ({
+  id: r.id, img: r.img, make: r.make, model: r.model, year: r.year, km: r.km,
+  trans: r.trans, fuel: r.fuel, engine: r.engine, price: Number(r.price), tag: r.tag, type: r.type,
+  desc: r.description || undefined,
+  customSpecs: r.custom_specs || undefined,
+});
+const vehicleToRow = (v) => ({
+  id: v.id, img: v.img || null, make: v.make, model: v.model, year: v.year, km: v.km,
+  trans: v.trans, fuel: v.fuel, engine: v.engine, price: v.price, tag: v.tag, type: v.type,
+  description: v.desc || null,
+  custom_specs: v.customSpecs || null,
+});
+
+/* Fetch current stock from Supabase. Returns null if Supabase isn't configured, unreachable, or the table is empty
+   (callers fall back to the seed catalogue in that case, so the site is never empty). */
+const fetchInventory = async () => {
+  if (!supabase) return null;
+  const { data, error } = await supabase.from("vehicles").select("*").order("created_at", { ascending: true });
+  if (error || !data || !data.length) return null;
+  return data.map(rowToVehicle);
 };
 
 /* Resize + compress an uploaded photo to a small base64 JPEG (matches how the site stores images) */
@@ -1116,19 +1131,30 @@ function Spotters() {
 }
 
 /* ==== BACK OFFICE PORTAL — Owner & Developer ==== */
-/* NOTE: this is a convenience gate on a static site, not real security — anyone reading the
-   source can see these. Change them here before going live. */
-const STAFF = [
-  { role: "Owner",     user: "owner", pass: "QLM@2026" },
-  { role: "Developer", user: "dev",   pass: "Quantum#Dev1" },
-];
+/* Real authentication via Supabase Auth (email/password). No credentials are hardcoded here. */
 
 function Portal({ inventory, onChange }) {
-  const [staff, setStaff] = useState(() => {
-    try { return JSON.parse(sessionStorage.getItem("qlm_staff") || "null"); } catch (e) { return null; }
-  });
-  const [login, setLogin] = useState({ user: "", pass: "" });
+  const [staff, setStaff] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [view, setView] = useState("signin"); // signin | forgot | sent | reset | resetDone
+  const [login, setLogin] = useState({ email: "", pass: "" });
+  const [showPass, setShowPass] = useState(false);
+  const [newPass, setNewPass] = useState({ p1: "", p2: "", showP1: false, showP2: false });
   const [err, setErr] = useState("");
+  const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    if (!supabase) { setAuthLoading(false); return; }
+    supabase.auth.getSession().then(({ data }) => {
+      setStaff(data && data.session ? data.session.user : null);
+      setAuthLoading(false);
+    });
+    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "PASSWORD_RECOVERY") { setView("reset"); return; }
+      setStaff(session ? session.user : null);
+    });
+    return () => { sub && sub.subscription && sub.subscription.unsubscribe(); };
+  }, []);
   const blankForm = { make: "", model: "", year: "2022", km: "", trans: "Manual", fuel: "Petrol", engine: "", price: "", tag: "Quality Checked", type: "SUV", img: null };
   const [form, setForm] = useState(blankForm);
   const [descEdited, setDescEdited] = useState(false);
@@ -1147,24 +1173,65 @@ function Portal({ inventory, onChange }) {
   const fieldStyle = { width: "100%", background: "#fff", border: "1px solid #DDE1E7", borderRadius: 10, padding: "11px 13px", color: CHARCOAL, fontSize: 14 };
   const label = { display: "block", color: "#8B909A", fontSize: 11, marginBottom: 6, letterSpacing: 1, fontWeight: 700 };
 
-  const doLogin = () => {
-    const hit = STAFF.find(s => s.user === login.user.trim().toLowerCase() && s.pass === login.pass);
-    if (!hit) { setErr("Incorrect username or password."); return; }
-    const session = { role: hit.role, user: hit.user };
-    setStaff(session); setErr("");
-    try { sessionStorage.setItem("qlm_staff", JSON.stringify(session)); } catch (e) {}
+  const doLogin = async () => {
+    setErr("");
+    if (!supabase) { setErr("Unable to connect right now. Please try again."); return; }
+    if (!login.email.trim() || !login.pass) { setErr("Enter your email and password."); return; }
+    const { error } = await supabase.auth.signInWithPassword({ email: login.email.trim(), password: login.pass });
+    if (error) { setErr("Email or password is incorrect."); return; }
+    setLogin({ email: "", pass: "" });
   };
-  const logout = () => { setStaff(null); setLogin({ user: "", pass: "" }); try { sessionStorage.removeItem("qlm_staff"); } catch (e) {} };
+  const logout = async () => {
+    if (supabase) { try { await supabase.auth.signOut(); } catch (e) {} }
+    setStaff(null); setLogin({ email: "", pass: "" }); setErr(""); setView("signin");
+  };
+  const sendReset = async () => {
+    setErr("");
+    if (!supabase) { setErr("Unable to connect right now. Please try again."); return; }
+    if (!login.email.trim()) { setErr("Enter your email address."); return; }
+    try {
+      await supabase.auth.resetPasswordForEmail(login.email.trim(), { redirectTo: SUPABASE_SITE_URL + "/?reset=1" });
+    } catch (e) {}
+    // Always show the same success state — never reveal whether the email exists.
+    setView("sent");
+  };
+  const doUpdatePassword = async () => {
+    setErr("");
+    if (!newPass.p1 || !newPass.p2) { setErr("Enter and confirm your new password."); return; }
+    if (newPass.p1 !== newPass.p2) { setErr("Passwords do not match."); return; }
+    if (newPass.p1.length < 8) { setErr("Password should be at least 8 characters."); return; }
+    if (!supabase) { setErr("Unable to connect right now. Please try again."); return; }
+    const { error } = await supabase.auth.updateUser({ password: newPass.p1 });
+    if (error) { setErr("Unable to connect right now. Please try again."); return; }
+    setNewPass({ p1: "", p2: "", showP1: false, showP2: false });
+    setView("resetDone");
+  };
 
   const pickImage = async (file) => {
     if (!file) return;
     setBusyImg(true);
-    try { setForm(f => ({ ...f, imgPending: true })); const data = await readAndCompress(file); setForm(f => ({ ...f, img: data, imgPending: false })); }
+    try {
+      setForm(f => ({ ...f, imgPending: true }));
+      const dataUrl = await readAndCompress(file);
+      // If Supabase Storage is configured, upload the compressed photo there and store the public URL
+      // (keeps images out of localStorage, matches the "Vehicle Images" bucket set up in Supabase).
+      if (supabase) {
+        const blob = await (await fetch(dataUrl)).blob();
+        const path = (staff && staff.id ? staff.id : "staff") + "/" + Date.now() + "-" + Math.random().toString(36).slice(2) + ".jpg";
+        const { error: upErr } = await supabase.storage.from(SUPABASE_IMAGES_BUCKET).upload(path, blob, { contentType: "image/jpeg", upsert: false });
+        if (upErr) throw new Error("Photo compressed, but upload to Vehicle Images failed: " + upErr.message);
+        const { data: pub } = supabase.storage.from(SUPABASE_IMAGES_BUCKET).getPublicUrl(path);
+        setForm(f => ({ ...f, img: pub.publicUrl, imgPending: false }));
+      } else {
+        setForm(f => ({ ...f, img: dataUrl, imgPending: false }));
+      }
+    }
     catch (e) { alert(e.message); setForm(f => ({ ...f, imgPending: false })); }
     setBusyImg(false);
   };
 
-  const addVehicle = () => {
+  const [saving, setSaving] = useState(false);
+  const addVehicle = async () => {
     if (!form.make.trim() || !form.model.trim()) { alert("Enter the vehicle make and model."); return; }
     if (!Number(form.price)) { alert("Enter a selling price."); return; }
     const v = {
@@ -1180,36 +1247,106 @@ function Portal({ inventory, onChange }) {
       type: form.type,
       desc: shownDesc,
     };
+    if (supabase) {
+      setSaving(true);
+      const { error } = await supabase.from("vehicles").insert(vehicleToRow(v));
+      setSaving(false);
+      if (error) { alert("Could not save this vehicle to the database: " + error.message); return; }
+    }
     onChange([v, ...inventory]);
     setForm(blankForm); setDesc(""); setDescEdited(false);
     if (fileRef.current) fileRef.current.value = "";
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const deleteVehicle = (v) => {
-    if (window.confirm("Remove the " + v.year + " " + v.make + " " + v.model + " from the floor?")) {
-      onChange(inventory.filter(x => x.id !== v.id));
+  const deleteVehicle = async (v) => {
+    if (!window.confirm("Remove the " + v.year + " " + v.make + " " + v.model + " from the floor?")) return;
+    if (supabase) {
+      const { error } = await supabase.from("vehicles").delete().eq("id", v.id);
+      if (error) { alert("Could not remove this vehicle from the database: " + error.message); return; }
     }
+    onChange(inventory.filter(x => x.id !== v.id));
   };
-  const restoreDefaults = () => {
-    if (window.confirm("Restore the original 20-vehicle stock list? Vehicles you added will be removed.")) {
-      onChange([...SEED_VEHICLES]);
+  const restoreDefaults = async () => {
+    if (!window.confirm("Restore the original stock list from the database? Vehicles you added will be removed.")) return;
+    if (supabase) {
+      const seedIds = SEED_VEHICLES.map(v => v.id);
+      const { error: upErr } = await supabase.from("vehicles").upsert(SEED_VEHICLES.map(vehicleToRow), { onConflict: "id" });
+      if (upErr) { alert("Could not restore the default vehicles: " + upErr.message); return; }
+      const { error: delErr } = await supabase.from("vehicles").delete().not("id", "in", "(" + seedIds.join(",") + ")");
+      if (delErr) { alert("Restored the default vehicles, but could not remove staff-added ones: " + delErr.message); return; }
     }
+    onChange([...SEED_VEHICLES]);
   };
 
-  /* --- LOGIN SCREEN --- */
+
+  /* --- AUTH SCREENS (not signed in) --- */
+  const eyeBtnStyle = { position: "absolute", right: 10, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", fontSize: 16, padding: 4, color: "#8B909A" };
+  const passField = (value, show, onChange, onToggle, autoComplete) => (
+    <div style={{ position: "relative" }}>
+      <input style={{ ...fieldStyle, paddingRight: 40 }} type={show ? "text" : "password"} value={value} autoComplete={autoComplete}
+        onKeyDown={(e) => e.key === "Enter" && doLogin()} onChange={onChange} />
+      <button type="button" onClick={onToggle} aria-label={show ? "Hide password" : "Show password"} style={eyeBtnStyle}>{show ? "🙈" : "👁"}</button>
+    </div>
+  );
+
+  if (authLoading) return (
+    <div style={{ maxWidth: 400, margin: "0 auto", textAlign: "center", padding: 40, color: "#8B909A", fontSize: 13 }}>Loading…</div>
+  );
+
   if (!staff) return (
     <div style={{ maxWidth: 400, margin: "0 auto", background: "#fff", border: "1px solid #E7EAEF", borderRadius: 18, padding: 28 }}>
       <div style={{ display: "flex", justifyContent: "center", marginBottom: 14 }}><Logo size={44} dark /></div>
-      <div style={{ textAlign: "center", fontFamily: "'Space Grotesk',sans-serif", fontWeight: 700, fontSize: 20, color: CHARCOAL }}>Staff sign in</div>
-      <p style={{ textAlign: "center", color: "#8B909A", fontSize: 12.5, margin: "6px 0 20px" }}>Owner and developer access only.</p>
-      <div style={{ marginBottom: 12 }}><label style={label}>USERNAME</label>
-        <input style={fieldStyle} value={login.user} autoComplete="username" onChange={(e) => setLogin({ ...login, user: e.target.value })} /></div>
-      <div style={{ marginBottom: 12 }}><label style={label}>PASSWORD</label>
-        <input style={fieldStyle} type="password" value={login.pass} autoComplete="current-password"
-          onKeyDown={(e) => e.key === "Enter" && doLogin()} onChange={(e) => setLogin({ ...login, pass: e.target.value })} /></div>
-      {err && <div style={{ color: RED, fontSize: 12.5, fontWeight: 600, marginBottom: 10 }}>{err}</div>}
-      <button onClick={doLogin} style={{ ...btn("red"), width: "100%" }}>Sign in</button>
+
+      {view === "signin" && (<>
+        <div style={{ textAlign: "center", fontFamily: "'Space Grotesk',sans-serif", fontWeight: 700, fontSize: 20, color: CHARCOAL }}>Dealer Back Office</div>
+        <p style={{ textAlign: "center", color: "#8B909A", fontSize: 12.5, margin: "6px 0 20px", lineHeight: 1.5 }}>Secure inventory management for authorised Quantum Leap Motors staff.</p>
+        <div style={{ marginBottom: 12 }}><label style={label}>EMAIL ADDRESS</label>
+          <input style={fieldStyle} type="email" inputMode="email" value={login.email} autoComplete="username"
+            onKeyDown={(e) => e.key === "Enter" && doLogin()} onChange={(e) => setLogin({ ...login, email: e.target.value })} /></div>
+        <div style={{ marginBottom: 8 }}><label style={label}>PASSWORD</label>
+          {passField(login.pass, showPass, (e) => setLogin({ ...login, pass: e.target.value }), () => setShowPass(s => !s), "current-password")}</div>
+        <div style={{ textAlign: "right", marginBottom: 14 }}>
+          <button type="button" onClick={() => { setErr(""); setView("forgot"); }} style={{ background: "none", border: "none", color: RED, fontSize: 12.5, fontWeight: 600, cursor: "pointer", padding: 0 }}>Forgot password?</button>
+        </div>
+        {err && <div style={{ color: RED, fontSize: 12.5, fontWeight: 600, marginBottom: 10 }}>{err}</div>}
+        <button onClick={doLogin} style={{ ...btn("red"), width: "100%" }}>Sign in</button>
+        <p style={{ textAlign: "center", color: "#8B909A", fontSize: 11.5, marginTop: 16 }}>Secure access for authorised Quantum Leap Motors staff.</p>
+      </>)}
+
+      {view === "forgot" && (<>
+        <div style={{ textAlign: "center", fontFamily: "'Space Grotesk',sans-serif", fontWeight: 700, fontSize: 20, color: CHARCOAL }}>Reset your password</div>
+        <p style={{ textAlign: "center", color: "#8B909A", fontSize: 12.5, margin: "6px 0 20px", lineHeight: 1.5 }}>Enter your dealer email address and we'll send you a secure password-reset link.</p>
+        <div style={{ marginBottom: 14 }}><label style={label}>EMAIL ADDRESS</label>
+          <input style={fieldStyle} type="email" inputMode="email" value={login.email} autoComplete="username"
+            onKeyDown={(e) => e.key === "Enter" && sendReset()} onChange={(e) => setLogin({ ...login, email: e.target.value })} /></div>
+        {err && <div style={{ color: RED, fontSize: 12.5, fontWeight: 600, marginBottom: 10 }}>{err}</div>}
+        <button onClick={sendReset} style={{ ...btn("red"), width: "100%", marginBottom: 10 }}>Send reset link</button>
+        <button type="button" onClick={() => { setErr(""); setView("signin"); }} style={{ ...btn("ghost"), width: "100%" }}>Back to sign in</button>
+      </>)}
+
+      {view === "sent" && (<>
+        <div style={{ textAlign: "center", fontFamily: "'Space Grotesk',sans-serif", fontWeight: 700, fontSize: 20, color: CHARCOAL }}>Reset link sent</div>
+        <p style={{ textAlign: "center", color: "#8B909A", fontSize: 12.5, margin: "6px 0 22px", lineHeight: 1.5 }}>If an account exists for this email, a password-reset link has been sent. Check your email and follow the instructions to create a new password.</p>
+        <button type="button" onClick={() => { setErr(""); setView("signin"); }} style={{ ...btn("red"), width: "100%" }}>Back to sign in</button>
+      </>)}
+
+      {view === "reset" && (<>
+        <div style={{ textAlign: "center", fontFamily: "'Space Grotesk',sans-serif", fontWeight: 700, fontSize: 20, color: CHARCOAL }}>Create a new password</div>
+        <p style={{ textAlign: "center", color: "#8B909A", fontSize: 12.5, margin: "6px 0 20px", lineHeight: 1.5 }}>Choose a new password for your Dealer Back Office account.</p>
+        <div style={{ marginBottom: 12 }}><label style={label}>NEW PASSWORD</label>
+          {passField(newPass.p1, newPass.showP1, (e) => setNewPass({ ...newPass, p1: e.target.value }), () => setNewPass({ ...newPass, showP1: !newPass.showP1 }), "new-password")}</div>
+        <div style={{ marginBottom: 14 }}><label style={label}>CONFIRM NEW PASSWORD</label>
+          {passField(newPass.p2, newPass.showP2, (e) => setNewPass({ ...newPass, p2: e.target.value }), () => setNewPass({ ...newPass, showP2: !newPass.showP2 }), "new-password")}</div>
+        {err && <div style={{ color: RED, fontSize: 12.5, fontWeight: 600, marginBottom: 10 }}>{err}</div>}
+        <button onClick={doUpdatePassword} style={{ ...btn("red"), width: "100%" }}>Update password</button>
+      </>)}
+
+      {view === "resetDone" && (<>
+        <div style={{ textAlign: "center", fontFamily: "'Space Grotesk',sans-serif", fontWeight: 700, fontSize: 20, color: CHARCOAL }}>Password updated</div>
+        <p style={{ textAlign: "center", color: "#8B909A", fontSize: 12.5, margin: "6px 0 22px", lineHeight: 1.5 }}>Your password has been updated successfully.</p>
+        <button type="button" onClick={() => { setErr(""); setView("signin"); }} style={{ ...btn("red"), width: "100%" }}>Back to sign in</button>
+      </>)}
     </div>
   );
 
@@ -1221,7 +1358,7 @@ function Portal({ inventory, onChange }) {
           <Logo size={34} dark />
           <div>
             <div style={{ fontFamily: "'Space Grotesk',sans-serif", fontWeight: 700, color: CHARCOAL }}>Back Office</div>
-            <div style={{ fontSize: 12, color: "#8B909A" }}>Signed in as <b style={{ color: CHARCOAL }}>{staff.role}</b> · {inventory.length} vehicles on the floor</div>
+            <div style={{ fontSize: 12, color: "#8B909A" }}>Signed in as <b style={{ color: CHARCOAL }}>{staff.email}</b> · {inventory.length} vehicles on the floor</div>
           </div>
         </div>
         <div style={{ display: "flex", gap: 10 }}>
@@ -1278,7 +1415,7 @@ function Portal({ inventory, onChange }) {
             value={shownDesc} onChange={(e) => { setDesc(e.target.value); setDescEdited(true); }} />
           <div style={{ fontSize: 11, color: "#A6ABB5", marginTop: 4 }}>Updates live as you change the details — who the car was made for and its ideal client. Edit freely to override.</div>
         </div>
-        <button onClick={addVehicle} disabled={busyImg} {...hoverFx} style={{ ...btn("red"), width: "100%", marginTop: 16, opacity: busyImg ? .6 : 1 }}>+ Add to the floor</button>
+        <button onClick={addVehicle} disabled={busyImg || saving} {...hoverFx} style={{ ...btn("red"), width: "100%", marginTop: 16, opacity: (busyImg || saving) ? .6 : 1 }}>{saving ? "Saving…" : "+ Add to the floor"}</button>
       </div>
 
       {/* VALUATION LEADS — from the AI trade-in engine */}
@@ -1359,7 +1496,16 @@ function App() {
   const [sort, setSort] = useState("newest");
   const [menuOpen, setMenuOpen] = useState(false);
   const [inv, setInv] = useState(VEHICLES);
-  const updateInventory = (list) => { persistInventory(list); setInv(list); };
+  const applyInventory = (list) => { VEHICLES = list; setInv(list); };
+  const updateInventory = (list) => { applyInventory(list); };
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const remote = await fetchInventory();
+      if (!cancelled && remote) applyInventory(remote);
+    })();
+    return () => { cancelled = true; };
+  }, []);
 
   const go = (t) => { setTab(t); window.scrollTo({ top: 0 }); };
   const openMenuItem = (id) => {
