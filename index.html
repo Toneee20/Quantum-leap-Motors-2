@@ -153,12 +153,16 @@ const genDescription = (v) => {
    The seed catalogue below is only the fallback shown if Supabase hasn't been seeded yet or is unreachable. */
 let VEHICLES = SEED_VEHICLES;
 
-/* Map between the app's vehicle shape and the "vehicles" table columns. */
-const rowToVehicle = (r) => ({
+/* Map between the app's vehicle shape and the "vehicles" table columns.
+   Multiple photos live in a related "vehicle_images" table (see fetchInventory); the legacy
+   single "img" column on "vehicles" always stays in sync with the first/hero photo, so every
+   existing display that reads v.img (cards, WhatsApp text, related sections) keeps working untouched. */
+const rowToVehicle = (r, images) => ({
   id: r.id, img: r.img, make: r.make, model: r.model, year: r.year, km: r.km,
   trans: r.trans, fuel: r.fuel, engine: r.engine, price: Number(r.price), tag: r.tag, type: r.type,
   desc: r.description || undefined,
   customSpecs: r.custom_specs || undefined,
+  images: (images && images.length) ? images : (r.img ? [r.img] : []),
 });
 const vehicleToRow = (v) => ({
   id: v.id, img: v.img || null, make: v.make, model: v.model, year: v.year, km: v.km,
@@ -167,14 +171,25 @@ const vehicleToRow = (v) => ({
   custom_specs: v.customSpecs || null,
 });
 
-/* Fetch current stock from Supabase. Returns null if Supabase isn't configured, unreachable, or the table is empty
-   (callers fall back to the seed catalogue in that case, so the site is never empty). */
+/* Fetch current stock (and each vehicle's photo set) from Supabase. Returns null if Supabase isn't
+   configured, unreachable, or the vehicles table is empty (callers fall back to the seed catalogue
+   in that case, so the site is never empty). Missing/failed vehicle_images fetch degrades gracefully:
+   every vehicle just falls back to its single legacy "img" as its only photo. */
 const fetchInventory = async () => {
   if (!supabase) return null;
   const { data, error } = await supabase.from("vehicles").select("*").order("created_at", { ascending: true });
   if (error || !data || !data.length) return null;
-  return data.map(rowToVehicle);
+  let imagesByVehicle = {};
+  try {
+    const { data: imgRows, error: imgErr } = await supabase.from("vehicle_images").select("*").order("position", { ascending: true });
+    if (!imgErr && imgRows) {
+      imgRows.forEach(row => { (imagesByVehicle[row.vehicle_id] = imagesByVehicle[row.vehicle_id] || []).push(row.url); });
+    }
+  } catch (e) {}
+  return data.map(r => rowToVehicle(r, imagesByVehicle[r.id]));
 };
+
+
 
 /* Resize + compress an uploaded photo to a small base64 JPEG (matches how the site stores images) */
 const readAndCompress = (file, maxW = 1280, quality = 0.72) => new Promise((resolve, reject) => {
@@ -293,16 +308,50 @@ function VehicleCard({ v, prefs, onOpen, wishlist, toggleWish }) {
 
 /* ==== Vehicle Detail overlay ==== */
 function VehicleDetail({ v, close, goBook }) {
+  const images = (v.images && v.images.length) ? v.images : (v.img ? [v.img] : []);
+  const [activeImg, setActiveImg] = useState(0);
+  const touchXRef = useRef(null);
+  useEffect(() => { setActiveImg(0); }, [v]);
   useEffect(() => { document.body.style.overflow = "hidden"; return () => { document.body.style.overflow = ""; }; }, []);
+  const prevImg = () => setActiveImg(i => Math.max(0, i - 1));
+  const nextImg = () => setActiveImg(i => Math.min(images.length - 1, i + 1));
+  const onTouchStart = (e) => { touchXRef.current = e.touches[0].clientX; };
+  const onTouchEnd = (e) => {
+    if (touchXRef.current == null) return;
+    const dx = e.changedTouches[0].clientX - touchXRef.current;
+    if (Math.abs(dx) > 40) { dx < 0 ? nextImg() : prevImg(); }
+    touchXRef.current = null;
+  };
+  const arrowBtn = { position: "absolute", top: "50%", transform: "translateY(-50%)", width: 34, height: 34, borderRadius: "50%", background: "rgba(25,27,32,.55)", color: "#fff", border: "none", fontSize: 18, lineHeight: "34px", padding: 0, cursor: "pointer" };
   return (
     <div onClick={close} style={{ position: "fixed", inset: 0, background: "rgba(15,16,20,.75)", zIndex: 70, display: "flex", alignItems: "flex-end", justifyContent: "center", backdropFilter: "blur(4px)" }}>
       <div onClick={(e) => e.stopPropagation()} className="fadeUp" style={{ background: "#fff", width: "100%", maxWidth: 900, maxHeight: "92vh", overflowY: "auto", borderRadius: "20px 20px 0 0" }}>
-        <div style={{ height: 260, background: "linear-gradient(135deg,#23262D,#343840)", position: "relative" }}>
-          {v.img ? <img src={v.img} alt={v.make + " " + v.model} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+        <div onTouchStart={onTouchStart} onTouchEnd={onTouchEnd} style={{ height: 260, background: "linear-gradient(135deg,#23262D,#343840)", position: "relative", overflow: "hidden" }}>
+          {images.length ? <img src={images[activeImg]} alt={v.make + " " + v.model + " — photo " + (activeImg + 1)} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
             : <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", flexDirection: "column", gap: 8, color: "rgba(255,255,255,.5)", fontSize: 12 }}><Logo size={56} /> Photo coming soon</div>}
           <button onClick={close} aria-label="Close" style={{ position: "absolute", top: 14, right: 14, width: 38, height: 38, borderRadius: "50%", background: "rgba(25,27,32,.75)", color: "#fff", border: "none", fontSize: 17, cursor: "pointer" }}>✕</button>
+          {images.length > 1 && (<>
+            <button onClick={prevImg} disabled={activeImg === 0} aria-label="Previous photo" style={{ ...arrowBtn, left: 12, opacity: activeImg === 0 ? .35 : 1 }}>‹</button>
+            <button onClick={nextImg} disabled={activeImg === images.length - 1} aria-label="Next photo" style={{ ...arrowBtn, right: 12, opacity: activeImg === images.length - 1 ? .35 : 1 }}>›</button>
+            <div style={{ position: "absolute", bottom: 10, left: 0, right: 0, display: "flex", justifyContent: "center", gap: 6 }}>
+              {images.map((_, i) => (
+                <button key={i} onClick={() => setActiveImg(i)} aria-label={"Photo " + (i + 1)}
+                  style={{ width: i === activeImg ? 16 : 6, height: 6, borderRadius: 3, border: "none", padding: 0, cursor: "pointer", background: i === activeImg ? "#fff" : "rgba(255,255,255,.5)", transition: "width .2s" }} />
+              ))}
+            </div>
+          </>)}
           <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: 3, display: "flex" }}><div style={{ flex: 1, background: "rgba(255,255,255,.15)" }} /><div style={{ width: "22%", background: RED }} /></div>
         </div>
+        {images.length > 1 && (
+          <div style={{ display: "flex", gap: 8, padding: "10px 22px 0", overflowX: "auto" }}>
+            {images.map((img, i) => (
+              <button key={i} onClick={() => setActiveImg(i)} aria-label={"View photo " + (i + 1)}
+                style={{ flexShrink: 0, width: 58, height: 44, borderRadius: 8, overflow: "hidden", padding: 0, cursor: "pointer", background: "none", border: i === activeImg ? "2px solid " + RED : "1px solid #E7EAEF" }}>
+                <img src={img} alt={"Thumbnail " + (i + 1)} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+              </button>
+            ))}
+          </div>
+        )}
         <div style={{ padding: "24px 22px 30px" }}>
           <div style={{ color: "#8B909A", fontSize: 11, letterSpacing: 2 }}>{v.year} · {v.type.toUpperCase()} · {v.tag.toUpperCase()}</div>
           <h3 style={{ fontFamily: "'Space Grotesk',sans-serif", fontSize: 26, margin: "6px 0 4px", color: CHARCOAL }}>{v.make} {v.model}</h3>
@@ -1155,15 +1204,17 @@ function Portal({ inventory, onChange }) {
     });
     return () => { sub && sub.subscription && sub.subscription.unsubscribe(); };
   }, []);
-  const blankForm = { make: "", model: "", year: "2022", km: "", trans: "Manual", fuel: "Petrol", engine: "", price: "", tag: "Quality Checked", type: "SUV", img: null };
+  const MIN_PHOTOS = 3, MAX_PHOTOS = 8;
+  const blankForm = { make: "", model: "", year: "2022", km: "", trans: "Manual", fuel: "Petrol", engine: "", price: "", tag: "Quality Checked", type: "SUV", images: Array(MIN_PHOTOS).fill(null) };
   const [form, setForm] = useState(blankForm);
   const [descEdited, setDescEdited] = useState(false);
   const [desc, setDesc] = useState("");
-  const [busyImg, setBusyImg] = useState(false);
+  const [imgBusy, setImgBusy] = useState(Array(MIN_PHOTOS).fill(false));
   const [leads, setLeads] = useState(loadLeads);
   const setLeadField = (id, k, val) => { const l = leads.map(x => x.id === id ? { ...x, [k]: val } : x); setLeads(l); saveLeads(l); };
   const deleteLead = (id) => { if (window.confirm("Delete this valuation lead?")) { const l = leads.filter(x => x.id !== id); setLeads(l); saveLeads(l); } };
   const fileRef = useRef(null);
+  const activeSlotRef = useRef(null);
 
   const preview = { ...form, year: Number(form.year) || 2022, km: Number(form.km) || 0,
     make: form.make || "Make", model: form.model || "Model", engine: form.engine || "engine", price: Number(form.price) || 0 };
@@ -1207,11 +1258,10 @@ function Portal({ inventory, onChange }) {
     setView("resetDone");
   };
 
-  const pickImage = async (file) => {
+  const pickImage = async (file, idx) => {
     if (!file) return;
-    setBusyImg(true);
+    setImgBusy(b => b.map((val, i) => i === idx ? true : val));
     try {
-      setForm(f => ({ ...f, imgPending: true }));
       const dataUrl = await readAndCompress(file);
       // If Supabase Storage is configured, upload the compressed photo there and store the public URL
       // (keeps images out of localStorage, matches the "Vehicle Images" bucket set up in Supabase).
@@ -1221,22 +1271,46 @@ function Portal({ inventory, onChange }) {
         const { error: upErr } = await supabase.storage.from(SUPABASE_IMAGES_BUCKET).upload(path, blob, { contentType: "image/jpeg", upsert: false });
         if (upErr) throw new Error("Photo compressed, but upload to Vehicle Images failed: " + upErr.message);
         const { data: pub } = supabase.storage.from(SUPABASE_IMAGES_BUCKET).getPublicUrl(path);
-        setForm(f => ({ ...f, img: pub.publicUrl, imgPending: false }));
+        setForm(f => { const images = f.images.slice(); images[idx] = pub.publicUrl; return { ...f, images }; });
       } else {
-        setForm(f => ({ ...f, img: dataUrl, imgPending: false }));
+        setForm(f => { const images = f.images.slice(); images[idx] = dataUrl; return { ...f, images }; });
       }
     }
-    catch (e) { alert(e.message); setForm(f => ({ ...f, imgPending: false })); }
-    setBusyImg(false);
+    catch (e) { alert(e.message); }
+    setImgBusy(b => b.map((val, i) => i === idx ? false : val));
+  };
+  const openPicker = (idx) => { activeSlotRef.current = idx; fileRef.current && fileRef.current.click(); };
+  const onFileChosen = (file) => { const idx = activeSlotRef.current; if (file != null && idx != null) pickImage(file, idx); if (fileRef.current) fileRef.current.value = ""; };
+  const removeSlotImage = (idx) => {
+    setForm(f => {
+      const images = f.images.slice();
+      if (idx >= MIN_PHOTOS) images.splice(idx, 1); else images[idx] = null;
+      return { ...f, images };
+    });
+    setImgBusy(b => {
+      const arr = b.slice();
+      if (idx >= MIN_PHOTOS) arr.splice(idx, 1); else arr[idx] = false;
+      return arr;
+    });
+  };
+  const addPhotoSlot = () => {
+    setForm(f => f.images.length >= MAX_PHOTOS ? f : { ...f, images: [...f.images, null] });
+    setImgBusy(b => b.length >= MAX_PHOTOS ? b : [...b, false]);
   };
 
+
   const [saving, setSaving] = useState(false);
+  const filledPhotos = form.images.filter(Boolean);
+  const anyPhotoBusy = imgBusy.some(Boolean);
   const addVehicle = async () => {
     if (!form.make.trim() || !form.model.trim()) { alert("Enter the vehicle make and model."); return; }
     if (!Number(form.price)) { alert("Enter a selling price."); return; }
+    const photos = form.images.filter(Boolean);
+    if (photos.length < MIN_PHOTOS) { alert("Please upload at least 3 photos before adding this vehicle."); return; }
     const v = {
       id: "v" + Date.now(),
-      img: form.img || null,
+      img: photos[0],
+      images: photos,
       make: form.make.trim(), model: form.model.trim(),
       year: Number(form.year) || new Date().getFullYear(),
       km: Number(form.km) || 0,
@@ -1250,12 +1324,15 @@ function Portal({ inventory, onChange }) {
     if (supabase) {
       setSaving(true);
       const { error } = await supabase.from("vehicles").insert(vehicleToRow(v));
+      if (error) { setSaving(false); alert("Could not save this vehicle to the database: " + error.message); return; }
+      const { error: imgErr } = await supabase.from("vehicle_images").insert(photos.map((url, i) => ({ vehicle_id: v.id, url, position: i })));
       setSaving(false);
-      if (error) { alert("Could not save this vehicle to the database: " + error.message); return; }
+      if (imgErr) { alert("The vehicle was saved, but its photos could not be linked: " + imgErr.message + "\nYou can remove it and try again."); return; }
     }
     onChange([v, ...inventory]);
-    setForm(blankForm); setDesc(""); setDescEdited(false);
-    if (fileRef.current) fileRef.current.value = "";
+    setForm({ ...blankForm, images: Array(MIN_PHOTOS).fill(null) });
+    setImgBusy(Array(MIN_PHOTOS).fill(false));
+    setDesc(""); setDescEdited(false);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
@@ -1370,23 +1447,35 @@ function Portal({ inventory, onChange }) {
       {/* ADD VEHICLE */}
       <div style={{ background: "#fff", border: "1px solid #E7EAEF", borderRadius: 18, padding: 22, marginBottom: 26 }}>
         <div style={{ fontWeight: 700, color: CHARCOAL, fontFamily: "'Space Grotesk',sans-serif", marginBottom: 16 }}>Add a vehicle to the floor</div>
-        <div className="stack-mobile" style={{ display: "grid", gridTemplateColumns: "220px 1fr", gap: 18 }}>
-          {/* photo */}
-          <div>
-            <label style={label}>PHOTO</label>
-            <div onClick={() => fileRef.current && fileRef.current.click()}
-              style={{ height: 150, borderRadius: 14, cursor: "pointer", overflow: "hidden", border: "1px dashed #C6CCD5",
-                background: form.img ? "#000" : LIGHT, display: "flex", alignItems: "center", justifyContent: "center" }}>
-              {busyImg ? <div className="spinner" style={{ width: 28, height: 28, border: "3px solid rgba(229,57,69,.2)", borderTopColor: RED, borderRadius: "50%" }} />
-                : form.img ? <img src={form.img} alt="Vehicle preview" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
-                : <div style={{ textAlign: "center", color: "#8B909A", fontSize: 12, padding: 10 }}>📷<br />Tap to upload a photo<br /><span style={{ fontSize: 10.5 }}>Resized automatically</span></div>}
-            </div>
-            <input ref={fileRef} type="file" accept="image/*" style={{ display: "none" }} onChange={(e) => pickImage(e.target.files[0])} />
-            {form.img && <button onClick={() => { setForm(f => ({ ...f, img: null })); if (fileRef.current) fileRef.current.value = ""; }}
-              style={{ ...btn("ghost"), width: "100%", marginTop: 8, padding: "8px", fontSize: 12 }}>Remove photo</button>}
+        {/* photos */}
+        <div style={{ marginBottom: 18 }}>
+          <label style={label}>VEHICLE PHOTOS <span style={{ fontWeight: 400, color: "#8B909A", letterSpacing: 0 }}>· minimum {MIN_PHOTOS} required, up to {MAX_PHOTOS}</span></label>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(100px,1fr))", gap: 10 }}>
+            {form.images.map((url, i) => (
+              <div key={i} style={{ position: "relative" }}>
+                <div onClick={() => openPicker(i)}
+                  style={{ aspectRatio: "4 / 3", borderRadius: 12, cursor: "pointer", overflow: "hidden",
+                    border: (!url && i < MIN_PHOTOS) ? "1px dashed " + RED : "1px dashed #C6CCD5",
+                    background: url ? "#000" : LIGHT, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                  {imgBusy[i] ? <div className="spinner" style={{ width: 22, height: 22, border: "3px solid rgba(229,57,69,.2)", borderTopColor: RED, borderRadius: "50%" }} />
+                    : url ? <img src={url} alt={"Vehicle photo " + (i + 1)} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                    : <div style={{ textAlign: "center", color: "#8B909A", fontSize: 10.5, padding: 6, lineHeight: 1.4 }}>📷<br />Photo {i + 1}{i < MIN_PHOTOS ? " (required)" : " (optional)"}</div>}
+                </div>
+                {url && <button type="button" onClick={() => removeSlotImage(i)} aria-label={"Remove photo " + (i + 1)}
+                  style={{ position: "absolute", top: 5, right: 5, width: 22, height: 22, borderRadius: "50%", background: "rgba(25,27,32,.75)", color: "#fff", border: "none", fontSize: 12, cursor: "pointer", lineHeight: "22px", padding: 0 }}>✕</button>}
+              </div>
+            ))}
+            {form.images.length < MAX_PHOTOS && (
+              <button type="button" onClick={addPhotoSlot}
+                style={{ aspectRatio: "4 / 3", borderRadius: 12, border: "1px dashed #C6CCD5", background: LIGHT, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: "#8B909A", fontSize: 24 }}>+</button>
+            )}
           </div>
-          {/* fields */}
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 12 }}>
+          <input ref={fileRef} type="file" accept="image/*" style={{ display: "none" }} onChange={(e) => onFileChosen(e.target.files[0])} />
+          <div style={{ fontSize: 11, color: "#A6ABB5", marginTop: 6 }}>Photos are resized and compressed automatically before upload.</div>
+          {filledPhotos.length < MIN_PHOTOS && <div style={{ color: RED, fontSize: 12.5, fontWeight: 600, marginTop: 8 }}>Please upload at least 3 photos before adding this vehicle.</div>}
+        </div>
+        {/* fields */}
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 12 }}>
             <div><label style={label}>MAKE</label><input style={fieldStyle} value={form.make} placeholder="e.g. Toyota" onChange={(e) => setForm({ ...form, make: e.target.value })} /></div>
             <div><label style={label}>MODEL</label><input style={fieldStyle} value={form.model} placeholder="e.g. Hilux 2.4 GD-6" onChange={(e) => setForm({ ...form, model: e.target.value })} /></div>
             <div><label style={label}>YEAR</label>
@@ -1403,7 +1492,6 @@ function Portal({ inventory, onChange }) {
             <div><label style={label}>BODY TYPE</label>
               <select style={fieldStyle} value={form.type} onChange={(e) => { setForm({ ...form, type: e.target.value }); }}>{["SUV","Bakkie","Minibus","Sedan","Hatchback","Trailer"].map(o => <option key={o}>{o}</option>)}</select></div>
             <div><label style={label}>BADGE / TAG</label><input style={fieldStyle} value={form.tag} placeholder="e.g. 4x4 · 7 Seater" onChange={(e) => setForm({ ...form, tag: e.target.value })} /></div>
-          </div>
         </div>
         {/* auto description */}
         <div style={{ marginTop: 16 }}>
@@ -1415,7 +1503,8 @@ function Portal({ inventory, onChange }) {
             value={shownDesc} onChange={(e) => { setDesc(e.target.value); setDescEdited(true); }} />
           <div style={{ fontSize: 11, color: "#A6ABB5", marginTop: 4 }}>Updates live as you change the details — who the car was made for and its ideal client. Edit freely to override.</div>
         </div>
-        <button onClick={addVehicle} disabled={busyImg || saving} {...hoverFx} style={{ ...btn("red"), width: "100%", marginTop: 16, opacity: (busyImg || saving) ? .6 : 1 }}>{saving ? "Saving…" : "+ Add to the floor"}</button>
+        <button onClick={addVehicle} disabled={anyPhotoBusy || saving || filledPhotos.length < MIN_PHOTOS} {...hoverFx} style={{ ...btn("red"), width: "100%", marginTop: 16, opacity: (anyPhotoBusy || saving || filledPhotos.length < MIN_PHOTOS) ? .6 : 1 }}>{saving ? "Saving…" : "+ Add to the floor"}</button>
+
       </div>
 
       {/* VALUATION LEADS — from the AI trade-in engine */}
