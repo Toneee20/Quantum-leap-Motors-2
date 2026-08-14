@@ -193,7 +193,7 @@ const fetchInventory = async () => {
   try {
     const { data: imgRows, error: imgErr } = await supabase.from("vehicle_images").select("*").order("position", { ascending: true });
     if (!imgErr && imgRows) {
-      imgRows.forEach(row => { (imagesByVehicle[row.vehicle_id] = imagesByVehicle[row.vehicle_id] || []).push(row.url); });
+      imgRows.forEach(row => { (imagesByVehicle[row.vehicle_id] = imagesByVehicle[row.vehicle_id] || []).push(row.image_url || row.url); });
     }
   } catch (e) {}
   return data.map(r => rowToVehicle(r, imagesByVehicle[r.id]));
@@ -1335,7 +1335,7 @@ function Portal({ inventory, onChange }) {
       setSaving(true);
       const { error } = await supabase.from("vehicles").insert(vehicleToRow(v));
       if (error) { setSaving(false); alert("Could not save this vehicle to the database: " + error.message); return; }
-      const { error: imgErr } = await supabase.from("vehicle_images").insert(photos.map((url, i) => ({ vehicle_id: v.id, url, position: i })));
+      const { error: imgErr } = await supabase.from("vehicle_images").insert(photos.map((url, i) => ({ vehicle_id: v.id, url, image_url: url, position: i })));
       setSaving(false);
       if (imgErr) { alert("The vehicle was saved, but its photos could not be linked: " + imgErr.message + "\nYou can remove it and try again."); return; }
     }
@@ -1455,7 +1455,7 @@ function Portal({ inventory, onChange }) {
       // Full replace of this vehicle's photo set — safe here because the blast radius is one vehicle, not the whole table.
       const { error: delImgErr } = await supabase.from("vehicle_images").delete().eq("vehicle_id", updated.id);
       if (delImgErr) { setEditSaving(false); setEditErr("Vehicle details saved, but photos could not be updated: " + delImgErr.message); return; }
-      const { error: insImgErr } = await supabase.from("vehicle_images").insert(photos.map((url, i) => ({ vehicle_id: updated.id, url, position: i })));
+      const { error: insImgErr } = await supabase.from("vehicle_images").insert(photos.map((url, i) => ({ vehicle_id: updated.id, url, image_url: url, position: i })));
       setEditSaving(false);
       if (insImgErr) { setEditErr("Vehicle details saved, but photos could not be updated: " + insImgErr.message); return; }
     }
