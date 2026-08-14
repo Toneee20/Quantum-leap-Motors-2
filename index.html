@@ -1470,6 +1470,37 @@ function Portal({ inventory, onChange }) {
   };
 
 
+  /* --- SUPABASE CONNECTION STATUS (diagnostic only — does not affect inventory/auth/uploads) --- */
+  const [connStatus, setConnStatus] = useState("checking"); // "checking" | "connected" | "disconnected"
+  const [connCheckedAt, setConnCheckedAt] = useState(null);
+  const [connChecking, setConnChecking] = useState(false);
+  const checkConnection = async () => {
+    setConnChecking(true);
+    try {
+      if (!supabase) throw new Error("Supabase is not configured.");
+      const { error: vErr } = await supabase.from("vehicles").select("id", { head: true, count: "exact" }).limit(1);
+      if (vErr) throw vErr;
+      const { error: iErr } = await supabase.from("vehicle_images").select("id", { head: true, count: "exact" }).limit(1);
+      if (iErr) throw iErr;
+      setConnStatus("connected");
+    } catch (e) {
+      setConnStatus("disconnected");
+    }
+    setConnCheckedAt(Date.now());
+    setConnChecking(false);
+  };
+  useEffect(() => { checkConnection(); }, []);
+  const [, connTick] = useState(0);
+  useEffect(() => { const id = setInterval(() => connTick(t => t + 1), 15000); return () => clearInterval(id); }, []);
+  const connLabel = (ts) => {
+    if (!ts) return "";
+    const secs = Math.round((Date.now() - ts) / 1000);
+    if (secs < 5) return "Just now";
+    if (secs < 60) return secs + "s ago";
+    const mins = Math.round(secs / 60);
+    return mins + (mins === 1 ? " min ago" : " mins ago");
+  };
+
   /* --- AUTH SCREENS (not signed in) --- */
   const eyeBtnStyle = { position: "absolute", right: 10, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", fontSize: 16, padding: 4, color: "#8B909A" };
   const passField = (value, show, onChange, onToggle, autoComplete) => (
@@ -1543,7 +1574,7 @@ function Portal({ inventory, onChange }) {
   /* --- MANAGER --- */
   return (
     <div style={{ maxWidth: 1100, margin: "0 auto" }}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12, marginBottom: 22 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12, marginBottom: 14 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <Logo size={34} dark />
           <div>
@@ -1555,6 +1586,22 @@ function Portal({ inventory, onChange }) {
           <button onClick={restoreDefaults} style={{ ...btn("ghost"), padding: "10px 18px", fontSize: 12.5 }}>Restore default stock</button>
           <button onClick={logout} style={{ ...btn("dark"), padding: "10px 18px", fontSize: 12.5 }}>Sign out</button>
         </div>
+      </div>
+
+      {/* SUPABASE CONNECTION STATUS — diagnostic only */}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10,
+        background: "#fff", border: "1px solid #E7EAEF", borderRadius: 12, padding: "10px 14px", marginBottom: 22, fontSize: 12.5 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <span>{connStatus === "connected" ? "🟢" : connStatus === "checking" ? "⚪" : "🔴"}</span>
+          <b style={{ color: CHARCOAL }}>
+            {connStatus === "connected" ? "Supabase Connected" : connStatus === "checking" ? "Checking Supabase…" : "Supabase Disconnected"}
+          </b>
+          {connCheckedAt && <span style={{ color: "#8B909A" }}>· Last checked: {connLabel(connCheckedAt)}</span>}
+        </div>
+        <button onClick={checkConnection} disabled={connChecking}
+          style={{ ...btn("ghost"), padding: "6px 14px", fontSize: 12, opacity: connChecking ? .6 : 1 }}>
+          {connChecking ? "Checking…" : "Refresh connection"}
+        </button>
       </div>
 
       {/* ADD VEHICLE */}
