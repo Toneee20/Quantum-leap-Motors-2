@@ -68,6 +68,16 @@ const CONTACT = {
 };
 const wa = (msg) => "https://wa.me/" + CONTACT.waIntl + "?text=" + encodeURIComponent(msg);
 
+/* Supabase's vehicles.id column is type uuid, so any new vehicle id must be a real UUID —
+   crypto.randomUUID() everywhere it's supported, with a same-format fallback for older browsers. */
+const genId = () => {
+  if (window.crypto && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0, v = c === "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+};
+
 /* ==== SUPABASE — Dealer Back Office auth + Vehicle Images storage ==== */
 /* Public/anon values only — safe for the browser. Never put the service_role key here. */
 const SUPABASE_URL = "https://hcppybcaserohrzdhaqn.supabase.co";
@@ -109,21 +119,21 @@ const HERO_CAPTIONS = [
 ];
 
 const SEED_VEHICLES = [
-  { id: "quantum-gl", img: REAL.quantumGL, make: "Toyota", model: "Quantum GL 2.7 (2TR)", year: 2015, km: 210000, trans: "Manual", fuel: "Petrol", engine: "2.7 VVT-i (2TR)", price: 269950, tag: "Taxi Ready", type: "Minibus",
+  { id: "07400360-094b-4eae-bdb2-0840e8a34b56", img: REAL.quantumGL, make: "Toyota", model: "Quantum GL 2.7 (2TR)", year: 2015, km: 210000, trans: "Manual", fuel: "Petrol", engine: "2.7 VVT-i (2TR)", price: 269950, tag: "Taxi Ready", type: "Minibus",
     desc: "This 2015 Toyota Quantum GL was made for moving people and earning its keep on the road — the 2.7 (2TR) petrol engine, gearbox and diff are all in strong condition, and the kombi is a genuine looker inside and out. It rides on 15\" standard rims with Toyota GL wheel caps and white-wall tyres, and comes fitted with a chrome nudge bar, tow bar, smash-and-grab window tint, blesser windows and a double-din radio — everything a route operator or shuttle service needs from day one. Power steering makes it easy to drive all day, the interior is neat, and licence and paperwork are in order and up to date. Ideal client: a route operator, shuttle service or fleet owner looking for a people-mover that starts every morning and pays for itself." },
-  { id: "np200-real", img: REAL.np200Real, make: "Nissan", model: "NP200 1.5 dCi", year: 2019, km: 131000, trans: "Manual", fuel: "Diesel", engine: "1.5 dCi Turbo", price: 139950, tag: "Fuel Saver", type: "Bakkie",
+  { id: "baacfafb-5c49-4a21-8f99-6275007ee42e", img: REAL.np200Real, make: "Nissan", model: "NP200 1.5 dCi", year: 2019, km: 131000, trans: "Manual", fuel: "Diesel", engine: "1.5 dCi Turbo", price: 139950, tag: "Fuel Saver", type: "Bakkie",
     desc: "This 2019 Nissan NP200 was made to work without punishing your fuel budget — the 1.5 turbo diesel engine, gearbox, suspension and diff are all in excellent condition, and both the interior and exterior are super clean for its age. It comes with a rubberised load bin, a utility canopy worth R25,000, and 15\" tyres that still look practically new. Power steering, ABS, aircon and an upgraded Pioneer Bluetooth radio round out the package, and licence and paperwork are in order and up to date. Ideal client: a contractor, farmer or small-business owner who needs a dependable, economical workhorse that earns its keep every single day." },
-  { id: "ranger-real", img: REAL.rangerReal, make: "Ford", model: "Ranger 2.2 TDCi 4x4 Double Cab", year: 2019, km: 191000, trans: "Manual", fuel: "Diesel", engine: "2.2 TDCi", price: 199950, tag: "4x4 Built Tough", type: "Bakkie",
+  { id: "3ece10af-5c6e-49b5-8a61-6177baafb64b", img: REAL.rangerReal, make: "Ford", model: "Ranger 2.2 TDCi 4x4 Double Cab", year: 2019, km: 191000, trans: "Manual", fuel: "Diesel", engine: "2.2 TDCi", price: 199950, tag: "4x4 Built Tough", type: "Bakkie",
     desc: "This 2019 Ford Ranger 4x4 double cab was made for drivers who need real capability — the 2.2 turbo diesel engine, 6-speed gearbox, suspension and diff are all in excellent condition, and the interior and exterior are super clean throughout. It's set up to work and to look good doing it, riding on 16\" mag rims wrapped in BF Goodrich All-Terrain tyres, with a rubberised load bin, roll bar, tow bar and electric windows. Inside you get power steering, ABS, aircon and an upgraded touchscreen Bluetooth radio, and licence and paperwork are in order and up to date. Ideal client: a contractor, farmer or small-business owner who needs a dependable 4x4 workhorse that earns its keep every single day." },
-  { id: "trailer-2013", img: REAL.trailer, make: "Trailer", model: "2m x 1.2m Goods & Luggage Trailer", year: 2013, km: 0, trans: "N/A", fuel: "N/A", engine: "Braked axle, mesh body, checker-plate floor", price: 16950, tag: "Well Maintained", type: "Trailer",
+  { id: "d03f7fcc-4129-48fa-b3bd-c8a00acf2292", img: REAL.trailer, make: "Trailer", model: "2m x 1.2m Goods & Luggage Trailer", year: 2013, km: 0, trans: "N/A", fuel: "N/A", engine: "Braked axle, mesh body, checker-plate floor", price: 16950, tag: "Well Maintained", type: "Trailer",
     customSpecs: [["Year", 2013], ["Size", "2m x 1.2m"], ["Floor", "Checker-plate"], ["Wheels", "14\" tyres"], ["Electrics", "All working"], ["Body", "Trailer"]],
     desc: "This 2013 goods and luggage trailer is still in great condition for its age and has clearly been well looked after — built strong, with a checker-plate floor, good 14\" tyres and all electrics in working order. At 2m x 1.2m it has plenty of room for loads, furniture moves or a trip to the dump, and papers are in order. Ideal client: a homeowner, small business or weekend handyman who needs an honest, dependable trailer without paying for a brand-new one." },
-  { id: "disco4-real", img: REAL.discovery, make: "Land Rover", model: "Discovery 4 3.0 V6 SE", year: 2012, km: 180000, trans: "Automatic", fuel: "Diesel", engine: "3.0 V6 Turbo Diesel", price: 174950, tag: "Premium 7-Seater", type: "SUV",
+  { id: "0c5202a2-88f5-4fd0-b4a2-b456eea0e805", img: REAL.discovery, make: "Land Rover", model: "Discovery 4 3.0 V6 SE", year: 2012, km: 180000, trans: "Automatic", fuel: "Diesel", engine: "3.0 V6 Turbo Diesel", price: 174950, tag: "Premium 7-Seater", type: "SUV",
     desc: "This 2012 Land Rover Discovery 4 was made for drivers who want a commanding, do-it-all SUV without the new-car price tag — the 3.0-litre V6 turbo diesel and automatic gearbox are still strong, and the interior and exterior remain in great condition for its age. It's loaded: dual-zone climate control, leather interior, sunroof (front and rear), multi-function steering wheel, onboard computer, keyless push-button start, all-terrain mode select, Bluetooth, electric windows and mirrors, and 19\" mag rims — with seating for 7 and far more features than fit on a spec sheet. Ideal client: a growing family or adventurous professional who wants one premium 4x4 that handles the school run, the tow bar and the long weekend away with equal ease." },
-  { id: "corolla-real", img: REAL.corollaPro, make: "Toyota", model: "Corolla Professional 1.3", year: 2011, km: 195000, trans: "Manual", fuel: "Petrol", engine: "1.3", price: 74999, tag: "Fuel Saver", type: "Sedan",
+  { id: "1fd2b9d4-68af-4bf3-92bf-b01eb23bc380", img: REAL.corollaPro, make: "Toyota", model: "Corolla Professional 1.3", year: 2011, km: 195000, trans: "Manual", fuel: "Petrol", engine: "1.3", price: 74999, tag: "Fuel Saver", type: "Sedan",
     desc: "This 2011 Toyota Corolla Professional was made for affordable, dependable daily driving — the 1.3 engine and 6-speed gearbox are fuel-savers by design, and while the interior and exterior show fair wear for its age, the motor, gearbox and suspension are all still in good order. It comes with power steering, radio, ABS, aircon, and electric front windows and mirrors, and licence and paperwork are in order and up to date. Ideal client: a first-time buyer, student or budget-conscious commuter who wants low running costs and honest, no-surprises motoring." },
-  { id: "quantum-sesfikile", img: REAL.sesfikileRear, make: "Toyota", model: "Quantum Sesfikile 2.5D 16-Seat", year: 2019, km: 128000, trans: "Manual", fuel: "Diesel", engine: "2.5 D-4D", price: 389000, tag: "Taxi Ready", type: "Minibus" },
-  { id: "hiace-gl", img: REAL.quantumLot, make: "Toyota", model: "HiAce 2.5 D-4D GL Bus", year: 2017, km: 156000, trans: "Manual", fuel: "Diesel", engine: "2.5 D-4D", price: 329000, tag: "Quality Checked", type: "Minibus" },
+  { id: "4366ecbc-e656-4dcf-85ab-657e0369a55d", img: REAL.sesfikileRear, make: "Toyota", model: "Quantum Sesfikile 2.5D 16-Seat", year: 2019, km: 128000, trans: "Manual", fuel: "Diesel", engine: "2.5 D-4D", price: 389000, tag: "Taxi Ready", type: "Minibus" },
+  { id: "12905924-8241-4b7c-846c-e3ba80b86e63", img: REAL.quantumLot, make: "Toyota", model: "HiAce 2.5 D-4D GL Bus", year: 2017, km: 156000, trans: "Manual", fuel: "Diesel", engine: "2.5 D-4D", price: 329000, tag: "Quality Checked", type: "Minibus" },
 ];
 
 /* ==== AUTO DESCRIPTIONS — generated per vehicle type ==== */
@@ -1308,7 +1318,7 @@ function Portal({ inventory, onChange }) {
     const photos = form.images.filter(Boolean);
     if (photos.length < MIN_PHOTOS) { alert("Please upload at least 3 photos before adding this vehicle."); return; }
     const v = {
-      id: "v" + Date.now(),
+      id: genId(),
       img: photos[0],
       images: photos,
       make: form.make.trim(), model: form.model.trim(),
